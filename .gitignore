@@ -1,0 +1,16 @@
+/data/raw/
+/data/manifests/
+/checkpoints/
+/logs/
+/outputs/
+*.wav
+*.safetensors
+*.pt
+*.pth
+*.ckpt
+__pycache__/
+*.py[cod]
+.env
+.env.*
+*.pem
+*.key

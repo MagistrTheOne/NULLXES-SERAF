@@ -1,0 +1,13 @@
+raw_root: data/raw
+manifest_dir: data/manifests
+approvals: data/manifests/approvals.json
+sample_rate: 48000
+channel_policy: duplicate_mono
+silence_threshold: 0.0001
+clipping_policy: report
+train_ratio: 0.9
+seed: 2026
+window_seconds: 8
+hop_seconds: 8
+crop: deterministic
+tail: drop
