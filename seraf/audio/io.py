@@ -110,7 +110,7 @@ def export_wav(path: Path, audio: np.ndarray, sample_rate: int, *,
             with sf.SoundFile(stream, mode="w", samplerate=sample_rate, channels=2,
                               format="WAV", subtype=subtype) as target:
                 target.write(audio.T)
-        except (OSError, RuntimeError, ValueError):
+        except (OSError, sf.SoundFileError, ValueError):
             stream.close()
             path.unlink()
             raise

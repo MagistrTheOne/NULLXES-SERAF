@@ -215,7 +215,7 @@ def inspect_inventory(config: DatasetConfig) -> list[Track]:
 def _validate_track(track: Track) -> None:
     relative = track.relative_path
     if (type(relative) is not str or not relative or any(c in relative for c in "\\:\x00")
-            or any(part in {"", ".", ".."} for part in relative.split("/"))
+            or any(not part or part.endswith((".", " ")) for part in relative.split("/"))
             or PurePosixPath(relative).suffix.lower() != ".wav" or track.track_id != track_id(relative)):
         raise ValueError("Invalid relative WAV path or track_id")
     if (type(track.schema_version) is not int or track.schema_version != SCHEMA_VERSION

@@ -52,7 +52,7 @@ def resolve_inside(root: Path, relative: str) -> Path:
     """Resolve a portable relative path without escaping its assigned root."""
     if type(relative) is not str or not relative or any(c in relative for c in "\\:\x00"):
         raise ConfigError(f"Invalid relative path: {relative!r}")
-    if any(part in {"", ".", ".."} for part in relative.split("/")):
+    if any(not part or part.endswith((".", " ")) for part in relative.split("/")):
         raise ConfigError(f"Invalid relative path: {relative!r}")
     path = (root / relative).resolve()
     if not path.is_relative_to(root.resolve()):
@@ -132,8 +132,8 @@ def load_dataset(path: Path, overrides: list[str], workspace: Path) -> DatasetCo
         raise ConfigError("raw_root must be an existing directory and manifest_dir must be a directory")
     if raw.is_relative_to(manifests) or manifests.is_relative_to(raw):
         raise ConfigError("raw_root and manifest_dir must be disjoint")
-    reserved = {"inventory.jsonl", "inventory-report.json", "split"}
-    if approvals.parent != manifests or approvals.suffix != ".json" or approvals.name in reserved:
+    reserved = {manifests / name for name in ("inventory.jsonl", "inventory-report.json", "split")}
+    if approvals.parent != manifests or approvals.suffix != ".json" or approvals in reserved:
         raise ConfigError("approvals must be a separate JSON file directly inside manifest_dir")
     if approvals.exists() and not approvals.is_file():
         raise ConfigError("approvals must be a regular file")

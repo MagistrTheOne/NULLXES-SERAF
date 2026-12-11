@@ -1,0 +1,60 @@
+# NULLXES SERAF
+
+NULLXES GROUP · MUSIC RESEARCH DIVISION · SERAF-003
+
+Статус RESEARCH / ARCHITECTURE · `architecture_approved: false`
+
+Инфраструктура для авторских WAV-миксов MAGA. Включает конфигурацию и диагностику CPU/CUDA, анализ и экспорт WAV, инвентаризацию, проверку допуска, групповой split, PyTorch Dataset и сохранение состояния обучения.
+
+## Среда
+
+В корне проекта вручную используй существующий Python 3.11.9 x64. Команды ниже устанавливают одну сборку PyTorch и общие зависимости. Для Linux используй Python 3.11 x86-64 и образ с драйвером из матрицы. [Версии, источники и требования GPU](docs/TECH_STACK.md)
+
+```powershell
+# Windows 11 / RTX 2080 SUPER
+python -m pip install torch==2.9.1 --index-url https://download.pytorch.org/whl/cu128
+
+# Общие зависимости Windows и Linux
+python -m pip install numpy==2.2.6 scipy==1.16.3 soundfile==0.13.1 PyYAML==6.0.3 safetensors==0.7.0
+```
+
+Команда для Linux GPU приведена отдельно.
+
+```bash
+python -m pip install torch==2.15.0 --index-url https://download.pytorch.org/whl/cu134
+```
+
+Для CPU без CUDA доступен индекс `https://download.pytorch.org/whl/cpu`.
+
+## Запуск вручную
+
+Положи утверждённый исходный материал в `data/raw/`. Первый scan даст SHA-256 и строки инвентаризации. Заполни `data/manifests/approvals.json` для конкретных файлов по [схеме допуска](docs/DATA_FORMAT.md), затем повтори scan. Для split нужны минимум две независимые утверждённые композиции.
+
+```powershell
+python -m seraf --help
+python -m seraf info
+python -m seraf data scan --config configs/dataset.yaml
+python -m seraf data validate --config configs/dataset.yaml
+python -m seraf data split --config configs/dataset.yaml
+python -m seraf data stats --config configs/dataset.yaml
+```
+
+stdout содержит JSON, ошибки CLI идут в stderr с кодом 2. Scan инвентаризирует также отклонённые WAV. Validate сверяет сохранённые строки с повторным чтением источников и файла допуска, возвращает 2 при расхождении или отсутствии пригодного материала. Split повторно проверяет свежесть инвентаризации. Stats читает последнюю инвентаризацию с диска. После изменения файлов, допусков или настроек анализа выполни scan и split заново.
+
+Пути внутри dataset YAML задаются относительно корня запуска. Для точечного изменения используй повторяемый `--set KEY=VALUE`, как в командах ниже.
+
+```powershell
+python -m seraf info --set device=cpu --set precision=fp32
+python -m seraf data split --config configs/dataset.yaml --set train_ratio=0.8
+```
+
+При переопределении seed или train_ratio для split загружай Dataset с теми же значениями. `configs/dataset.yaml` задаёт окна и шаг по 8 секунд, deterministic crop и drop хвоста. Это параметры подготовки данных.
+
+## Python API
+
+- `seraf.runtime` предоставляет `cuda_devices`, `select_runtime`, `seed_runtime` и `Runtime.attention_context()`. Политика math действует внутри контекста, auto использует диспетчеризацию PyTorch. Используй `Runtime.dtype` для явного AMP в будущем цикле обучения. Для CUDA FP16 нужен `torch.amp.GradScaler("cuda")`.
+- `seraf.audio.io` читает нативные фреймы и экспортирует WAV в отдельный output root. Вызывающий передаёт `raw_root`, `output_root` и subtype `FLOAT` или `PCM_24`. Экспорт создаёт новый файл; родительский каталог должен существовать.
+- `AudioWindowDataset(config, "train", epoch=...)` и `collate_audio` из `seraf.data.dataset` предназначены для `DataLoader`. Для validation обычно выбирай deterministic crop. На Windows создавай DataLoader с workers внутри блока `if __name__ == "__main__"`. Новую эпоху передавай новому экземпляру Dataset до создания workers.
+- `save_checkpoint` и `load_checkpoint` из `seraf.checkpoint.serialization` принимают модель, optimizer, model config и при наличии EMA, scheduler и GradScaler. `TrainingPosition` содержит global step и epoch. При сохранении останови изменения состояния. При восстановлении сначала создай scheduler, затем загружай checkpoint. SHA-256 проверяет целостность. Храни checkpoint в доверенном локальном каталоге.
+
+[Архитектурные кандидаты](docs/ARCHITECTURE.md) · [Контракты данных и ограничения](docs/DATA_FORMAT.md) · [Статус реализации](docs/DEVELOPMENT_STATUS.md)

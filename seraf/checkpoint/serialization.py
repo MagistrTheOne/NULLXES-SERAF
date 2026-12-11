@@ -5,6 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 import json
+import math
 import os
 import random
 
@@ -45,6 +46,11 @@ def _pack(value: Any, tensors: dict[str, torch.Tensor]) -> Any:
         key = f"tensor_{len(tensors)}"
         tensors[key] = value.detach().to(device="cpu", copy=True, memory_format=torch.contiguous_format)
         return ["tensor", key]
+    if type(value) is float and not math.isfinite(value):
+        # Plateau schedulers use infinity before their first observed metric.
+        if math.isnan(value):
+            raise ValueError("Checkpoint scalar state contains NaN")
+        return ["infinity", 1 if value > 0 else -1]
     if value is None or type(value) in {bool, int, float, str}:
         return value
     if isinstance(value, dict):
@@ -62,6 +68,8 @@ def _unpack(value: Any, tensors: dict[str, torch.Tensor]) -> Any:
     if not isinstance(value, list) or len(value) != 2:
         raise ValueError("Malformed checkpoint state encoding")
     tag, payload = value
+    if tag == "infinity" and type(payload) is int and payload in {-1, 1}:
+        return math.copysign(math.inf, payload)
     if tag == "tensor":
         if not isinstance(payload, str) or payload not in tensors:
             raise ValueError("Missing or repeated checkpoint tensor reference")
@@ -307,6 +315,8 @@ def load_checkpoint(path: Path, model: torch.nn.Module, optimizer: torch.optim.O
     optimizer_state = _restore_optimizer_state(model, optimizer, state["optimizer"])
     _check_component("Scheduler", scheduler, state["scheduler"])
     _check_component("GradScaler", scaler, state["scaler"])
+    if scaler is not None and scaler.is_enabled() != bool(state["scaler"]["state"]):
+        raise ValueError("GradScaler enabled mode differs from checkpoint")
     if restore_rng and state["rng"]["cuda"] and len(state["rng"]["cuda"]) != torch.cuda.device_count():
         raise ValueError("CUDA RNG restoration requires the same visible device count and order")
 

@@ -1,7 +1,7 @@
 from math import gcd
 
 import numpy as np
-from scipy.signal import resample_poly
+from scipy.signal import firwin, resample_poly
 import soundfile as sf
 
 from .io import AudioError, read_frames, validate_samples
@@ -35,12 +35,15 @@ def read_stereo(source: sf.SoundFile, start: int, count: int,
         audio = read_frames(source, start, count)
     else:
         # Align the read origin to a full phase cycle. Add both halves of
-        # SciPy's default FIR support plus guard samples before taking the slice.
-        context = (10 * max(up, down) + up - 1) // up + 2
+        # The centered FIR's support plus guard samples before taking the slice.
+        max_rate = max(up, down)
+        half_taps = 10 * max_rate
+        context = (half_taps + up - 1) // up + 2
         first = max(0, (start * down // up - context) // down * down)
         last = min(source.frames, ((start + count) * down + up - 1) // up + context)
         native = read_frames(source, first, last - first)
-        filtered = resample_poly(native, up, down, axis=1, window=("kaiser", 8.6), padtype="constant")
+        taps = firwin(2 * half_taps + 1, 1 / max_rate, window=("kaiser", 8.6)).astype(np.float32)
+        filtered = resample_poly(native, up, down, axis=1, window=taps, padtype="constant")
         offset = start - first * up // down
         audio = filtered[:, offset:offset + count]
     if source.channels == 1:

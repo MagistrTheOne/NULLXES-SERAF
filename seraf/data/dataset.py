@@ -9,7 +9,8 @@ from torch.utils.data import Dataset
 from ..audio.io import AudioError, open_wav
 from ..audio.resample import output_frames, read_stereo
 from ..config import DatasetConfig, resolve_inside
-from .manifest import SHA256_PATTERN, Track, hash_file, parse_json, read_manifest
+from .manifest import SCHEMA_VERSION, SHA256_PATTERN, Track, hash_file, load_approvals, parse_json, read_manifest
+from .split import validation_policy
 from .windows import window_at, window_count
 
 
@@ -47,7 +48,8 @@ def _published_tracks(config: DatasetConfig, name: str) -> list[Track]:
     folder = resolve_inside(root, generation)
     metadata = parse_json(resolve_inside(folder, "split.json").read_text(encoding="utf-8"))
     if (not isinstance(metadata, dict) or metadata.get("algorithm") != "sha256-seed-composition-v1"
-            or metadata.get("manifest_schema_version") != 1
+            or metadata.get("manifest_schema_version") != SCHEMA_VERSION
+            or metadata.get("validation_policy") != validation_policy(config)
             or not isinstance(metadata.get("sha256"), dict)
             or metadata.get("seed") != config.seed or metadata.get("train_ratio") != config.train_ratio):
         raise ValueError("Invalid or incompatible split metadata")
@@ -80,11 +82,19 @@ class AudioWindowDataset(Dataset[AudioWindow]):
         self.tracks: list[tuple[Track, tuple[int, int, int, int], int]] = []
         self.ends: list[int] = []
         hashes = set()
+        approvals = load_approvals(config)
         for track in _published_tracks(config, split):
             if (track.validation_status != "valid" or not track.training_approved
                     or not track.composition_id or track.frames is None or track.sample_rate is None
                     or track.content_hash in hashes):
                 raise ValueError(f"Invalid or duplicated split track {track.track_id}")
+            approval = approvals.get(track.relative_path)
+            if (approval is None or not approval["training_approved"]
+                    or approval["content_hash"] != track.content_hash
+                    or approval["composition_id"] != track.composition_id
+                    or approval["approval_source"] != track.approval_source
+                    or approval["optional_metadata"] != track.optional_metadata):
+                raise ValueError(f"Approval changed since split publication: {track.track_id}")
             hashes.add(track.content_hash)
             path = resolve_inside(config.raw_root, track.relative_path)
             signature = _signature(path)

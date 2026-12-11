@@ -12,6 +12,15 @@ from .manifest import SCHEMA_VERSION, Track, hash_file, json_text, parse_json, w
 from .validator import training_candidates
 
 
+def validation_policy(config: DatasetConfig) -> dict[str, Any]:
+    return {
+        "sample_rate": config.sample_rate,
+        "channel_policy": config.channel_policy,
+        "silence_threshold": config.silence_threshold,
+        "clipping_policy": config.clipping_policy,
+    }
+
+
 def publish_split(config: DatasetConfig, inventory: list[Track]) -> dict[str, Any]:
     candidates, excluded = training_candidates(inventory)
     groups: dict[str, list[Track]] = defaultdict(list)
@@ -38,6 +47,7 @@ def publish_split(config: DatasetConfig, inventory: list[Track]) -> dict[str, An
         "inventory_content_digest": identity.hexdigest(),
         "seed": config.seed,
         "train_ratio": config.train_ratio,
+        "validation_policy": validation_policy(config),
         "train_compositions": len(train_ids),
         "validation_compositions": len(groups) - len(train_ids),
         "train_files": len(train),
