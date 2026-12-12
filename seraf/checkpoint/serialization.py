@@ -1,4 +1,3 @@
-from copy import deepcopy
 from dataclasses import asdict, dataclass, field
 from hashlib import file_digest, sha256
 from pathlib import Path
@@ -8,6 +7,7 @@ import json
 import math
 import os
 import random
+import warnings
 
 import numpy as np
 from safetensors import safe_open
@@ -210,23 +210,84 @@ def _restore_optimizer_state(model: torch.nn.Module, optimizer: torch.optim.Opti
             "state": {id_by_name[name]: state for name, state in saved["by_name"].items()}}
 
 
-def _rng_state() -> dict[str, Any]:
+def _rng_state(device: torch.device | None = None) -> dict[str, Any]:
     algorithm, keys, position, gaussian, cached = np.random.get_state()
+    if device is None:
+        cuda = torch.cuda.get_rng_state_all() if torch.cuda.is_initialized() else []
+    else:
+        cuda = [torch.cuda.get_rng_state(device)] if device.type == "cuda" else []
     return {
         "python": random.getstate(),
         "numpy": (algorithm, torch.from_numpy(keys.astype(np.int64)), position, gaussian, cached),
         "cpu": torch.get_rng_state(),
-        "cuda": torch.cuda.get_rng_state_all() if torch.cuda.is_initialized() else [],
+        "cuda": cuda,
+        "single_device": device is not None,
     }
 
 
-def _restore_rng(state: dict[str, Any]) -> None:
+def _restore_rng(state: dict[str, Any], device: torch.device | None) -> None:
     algorithm, keys, position, gaussian, cached = state["numpy"]
     random.setstate(state["python"])
     np.random.set_state((algorithm, keys.numpy().astype(np.uint32), position, gaussian, cached))
     torch.set_rng_state(state["cpu"])
     if state["cuda"]:
-        torch.cuda.set_rng_state_all(state["cuda"])
+        if state.get("single_device"):
+            if device is None or device.type != "cuda" or len(state["cuda"]) != 1:
+                raise ValueError("Selected CUDA RNG requires one destination GPU")
+            torch.cuda.set_rng_state(state["cuda"][0], device)
+        else:
+            torch.cuda.set_rng_state_all(state["cuda"])
+
+
+def _check_rng(state: dict[str, Any], device: torch.device | None) -> None:
+    if not isinstance(state, dict) or not {"python", "numpy", "cpu", "cuda"} <= state.keys():
+        raise ValueError("Incomplete checkpoint RNG")
+    cuda = state["cuda"]
+    if not isinstance(cuda, list) or any(
+        not isinstance(t, torch.Tensor) or t.dtype != torch.uint8 or t.ndim != 1
+        for t in (state["cpu"], *cuda)
+    ):
+        raise ValueError("Invalid torch RNG tensors")
+    if state.get("single_device"):
+        if device is None or len(cuda) != int(device.type == "cuda"):
+            raise ValueError("RNG topology changed. Supply the target device or explicitly disable RNG restore")
+    elif cuda and (device is not None or len(cuda) != torch.cuda.device_count()):
+        raise ValueError("All-device CUDA RNG requires the original topology and device order")
+
+
+def _snapshot(state: Any) -> Any:
+    # CPU storage is independent of live CUDA parameters, even with tied weights.
+    tensors: dict[str, torch.Tensor] = {}
+    packed = _pack(state, tensors)
+    return _unpack(packed, tensors)
+
+
+def _scaler_resume(scaler: torch.amp.GradScaler | None, saved: Any) -> dict | None:
+    enabled = scaler is not None and scaler.is_enabled()
+    incoming = None
+    if saved is not None:
+        if (not isinstance(saved, dict) or saved.keys() != {"type", "state"}
+                or not isinstance(saved["state"], dict)):
+            raise ValueError("Malformed GradScaler checkpoint")
+        incoming = saved["state"]
+        if incoming:
+            if incoming.keys() != {"scale", "growth_factor", "backoff_factor", "growth_interval", "_growth_tracker"}:
+                raise ValueError("Incomplete FP16 scaler state")
+            if (any(type(v) not in {int, float} or not math.isfinite(v) for v in incoming.values())
+                    or incoming["scale"] <= 0 or incoming["growth_factor"] <= 1
+                    or not 0 < incoming["backoff_factor"] < 1
+                    or type(incoming["growth_interval"]) is not int or incoming["growth_interval"] < 1
+                    or type(incoming["_growth_tracker"]) is not int or incoming["_growth_tracker"] < 0):
+                raise ValueError("Invalid FP16 scaler parameters")
+    if incoming and enabled:
+        _check_component("GradScaler", scaler, saved)
+        return incoming
+    if incoming:
+        warnings.warn("Resuming without FP16 scaling. The saved scaler is inactive.", RuntimeWarning)
+    if enabled:
+        warnings.warn("Entering FP16 with a fresh CUDA GradScaler.", RuntimeWarning)
+        return torch.amp.GradScaler("cuda").state_dict()
+    return None
 
 
 def _check_position(position: TrainingPosition) -> None:
@@ -273,9 +334,12 @@ def save_checkpoint(path: Path, model: torch.nn.Module, optimizer: OptimizerSet,
                     model_config: dict[str, Any], position: TrainingPosition,
                     ema: torch.nn.Module | None = None, scheduler: SchedulerSet = None,
                     scaler: torch.amp.GradScaler | None = None, stage: str = "model",
-                    training_config: dict[str, Any] | None = None) -> None:
+                    training_config: dict[str, Any] | None = None,
+                    device: torch.device | None = None) -> None:
     """Publish a single-process snapshot under a new, immutable directory name."""
     _check_position(position)
+    if stage != "model" and any(p.grad is not None for p in model.parameters()):
+        raise ValueError("Save at a batch boundary after zero_grad(set_to_none=True)")
     training_config = {} if training_config is None else training_config
     _config_json(training_config)
     contract_hash = sha256(_config_json(model_config).encode()).hexdigest()
@@ -295,7 +359,8 @@ def save_checkpoint(path: Path, model: torch.nn.Module, optimizer: OptimizerSet,
         "optimizers": {name: _optimizer_state(model, opt) for name, opt in optimizers.items()},
         "schedulers": {name: _component(item) for name, item in schedulers.items()},
         "scaler": _component(scaler),
-        "rng": _rng_state(),
+        "rng": _rng_state(device),
+        "fp16_scaling": bool(scaler is not None and scaler.is_enabled()),
     }, tensors)
     with TemporaryDirectory(dir=path.parent, prefix=".seraf-checkpoint-") as directory:
         staging = Path(directory)
@@ -385,7 +450,8 @@ def _read_checkpoint(path: Path, metadata: dict) -> dict[str, Any]:
         legacy_scheduler = state.pop("scheduler")
         state["schedulers"] = {} if legacy_scheduler is None else {"main": legacy_scheduler}
     else:
-        if state.keys() != {"optimizers", "schedulers", "scaler", "rng"}:
+        if state.keys() not in ({"optimizers", "schedulers", "scaler", "rng"},
+                                {"optimizers", "schedulers", "scaler", "rng", "fp16_scaling"}):
             raise ValueError("Incomplete training state")
         for name, encoded in metadata["modules"].items():
             state[name] = _decode_module(encoded, tensors)
@@ -451,7 +517,8 @@ def load_checkpoint(path: Path, model: torch.nn.Module, optimizer: OptimizerSet,
                     model_config: dict[str, Any], ema: torch.nn.Module | None = None,
                     scheduler: SchedulerSet = None, scaler: torch.amp.GradScaler | None = None,
                     restore_rng: bool = True, stage: str = "model",
-                    training_config: dict[str, Any] | None = None) -> TrainingPosition:
+                    training_config: dict[str, Any] | None = None,
+                    device: torch.device | None = None) -> TrainingPosition:
     """Restore a compatible single-process training state using caller-owned objects."""
     metadata = _metadata(path)
     _check_contract(metadata, stage, model_config)
@@ -474,21 +541,21 @@ def load_checkpoint(path: Path, model: torch.nn.Module, optimizer: OptimizerSet,
                        for key, opt in optimizers.items()}
     for key, item in schedulers.items():
         _check_component(key, item, state["schedulers"][key])
-    _check_component("GradScaler", scaler, state["scaler"])
-    if scaler is not None and scaler.is_enabled() != bool(state["scaler"]["state"]):
-        raise ValueError("GradScaler enabled mode differs from checkpoint")
-    if restore_rng and state["rng"]["cuda"] and len(state["rng"]["cuda"]) != torch.cuda.device_count():
-        raise ValueError("CUDA RNG restoration requires the same visible device count and order")
-
-    # State dictionaries contain references, so snapshot values for rollback.
-    previous_model = deepcopy(_module_state(model))
-    previous_ema = deepcopy(_module_state(ema)) if ema is not None else None
-    previous_optimizer = {key: deepcopy(opt.state_dict()) for key, opt in optimizers.items()}
-    previous_scheduler = {key: deepcopy(item.state_dict()) for key, item in schedulers.items()}
-    previous_scaler = deepcopy(scaler.state_dict()) if scaler is not None else None
-    if restore_rng and state["rng"]["cuda"] and not torch.cuda.is_initialized():
-        torch.cuda.init()
-    previous_rng = _rng_state() if restore_rng else None
+    if "fp16_scaling" in state and state["fp16_scaling"] is not bool(
+        isinstance(state["scaler"], dict) and state["scaler"].get("state")
+    ):
+        raise ValueError("FP16 scaling metadata disagrees with saved scaler")
+    scaler_state = _scaler_resume(scaler, state["scaler"])
+    if restore_rng:
+        _check_rng(state["rng"], device)
+        if state["rng"]["cuda"] and not torch.cuda.is_initialized():
+            torch.cuda.init()
+    previous_model = _snapshot(_module_state(model))
+    previous_ema = _snapshot(_module_state(ema)) if ema is not None else None
+    previous_optimizer = {key: _snapshot(opt.state_dict()) for key, opt in optimizers.items()}
+    previous_scheduler = {key: _snapshot(item.state_dict()) for key, item in schedulers.items()}
+    previous_scaler = _snapshot(scaler.state_dict()) if scaler is not None else None
+    previous_rng = _rng_state(device) if restore_rng else None
     try:
         _load_module(model, state["model"])
         if ema is not None:
@@ -497,10 +564,10 @@ def load_checkpoint(path: Path, model: torch.nn.Module, optimizer: OptimizerSet,
             opt.load_state_dict(optimizer_state[key])
         for key, item in schedulers.items():
             item.load_state_dict(state["schedulers"][key]["state"])
-        if scaler is not None:
-            scaler.load_state_dict(state["scaler"]["state"])
+        if scaler is not None and scaler_state is not None:
+            scaler.load_state_dict(scaler_state)
         if restore_rng:
-            _restore_rng(state["rng"])
+            _restore_rng(state["rng"], device)
     except Exception as exc:
         try:
             _load_module(model, previous_model)
@@ -513,7 +580,7 @@ def load_checkpoint(path: Path, model: torch.nn.Module, optimizer: OptimizerSet,
             if scaler is not None:
                 scaler.load_state_dict(previous_scaler)
             if previous_rng is not None:
-                _restore_rng(previous_rng)
+                _restore_rng(previous_rng, device)
         except Exception as rollback_error:
             raise RuntimeError(f"Checkpoint restore failed ({exc}); rollback also failed") from rollback_error
         raise
