@@ -52,6 +52,8 @@ class FullTrackDataset(Dataset):
         if hash_file(source_path) != track.content_hash:
             raise ValueError("Source changed")
         total = output_frames(track.frames, track.sample_rate, cfg.sample_rate)
+        if total > self.config.generator.max_seconds * cfg.sample_rate:
+            raise ValueError(f"Track {track.track_id} exceeds configured duration; no truncation")
         hop = self.config.codec.hop_samples
         frames = (total + hop - 1) // hop
         identity = sha256(json_text({"version": 1, "wav": track.content_hash,

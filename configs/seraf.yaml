@@ -39,3 +39,11 @@ training:
   warmup_updates: 1000
   total_updates: 100000
   recompute: true
+generator:
+  lr: 0.0001
+  condition_dropout: 0.1
+  query_chunk: 256
+  chunk_frames: 400
+  max_seconds: 180
+  steps: 32
+  guidance: 3.0

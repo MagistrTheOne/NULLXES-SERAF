@@ -126,15 +126,35 @@ class TrainingConfig:
 
 
 @dataclass(frozen=True)
+class GeneratorConfig:
+    lr: float
+    condition_dropout: float
+    query_chunk: int
+    chunk_frames: int
+    max_seconds: int
+    steps: int
+    guidance: float
+
+    def contract(self) -> dict[str, Any]:
+        return {"architecture": "flow_dit_v1", "text": [6, 384, 6, 1024, 512, 260],
+                "dit": [16, 768, 12, 2048], "patch": 4, "window": 128,
+                "global_every": 4, "time": "noise_to_data", "max_seconds": self.max_seconds}
+
+
+@dataclass(frozen=True)
 class ProjectConfig:
     runtime: RuntimeConfig
     dataset: DatasetConfig
     codec: CodecConfig
     losses: LossConfig
     training: TrainingConfig
+    generator: GeneratorConfig
 
     def model_contract(self) -> dict[str, Any]:
         return {"sample_rate": self.dataset.sample_rate, "channels": 2, "codec": self.codec.contract()}
+
+    def generator_contract(self) -> dict[str, Any]:
+        return {**self.model_contract(), "generator": self.generator.contract()}
 
     def data_contract(self) -> dict[str, Any]:
         # Relocating data or changing GPU must not invalidate training state.
@@ -154,6 +174,7 @@ def _mapping(path: Path, overrides: list[str]) -> dict[str, Any]:
         "codec": set(CodecConfig.__dataclass_fields__),
         "losses": set(LossConfig.__dataclass_fields__),
         "training": set(TrainingConfig.__dataclass_fields__),
+        "generator": set(GeneratorConfig.__dataclass_fields__),
         "dataset": (set(DatasetConfig.__dataclass_fields__) - {"seed", "window_samples", "hop_samples"})
                    | {"window_seconds", "hop_seconds"},
     }
@@ -225,6 +246,17 @@ def _training(values: dict) -> TrainingConfig:
     return TrainingConfig(**values)
 
 
+def _generator(values: dict) -> GeneratorConfig:
+    _number(values, "lr", 1e-12, 1)
+    _number(values, "condition_dropout", 0.000001, 0.999999)
+    _number(values, "guidance", 0, 20)
+    for key, maximum in (("query_chunk", 8192), ("chunk_frames", 10000),
+                         ("max_seconds", 600), ("steps", 1000)):
+        if type(values[key]) is not int or not 1 <= values[key] <= maximum:
+            raise ConfigError(f"generator.{key}: expected integer in [1,{maximum}]")
+    return GeneratorConfig(**values)
+
+
 def _seed(values: dict) -> int:
     value = values["seed"]
     if type(value) is not int or not 0 <= value < 2**32:
@@ -294,7 +326,7 @@ def load_config(path: Path, overrides: list[str], workspace: Path, *, require_ra
     return ProjectConfig(_runtime(values["runtime"], seed),
                          _dataset(values["dataset"], seed, workspace, require_raw),
                          _codec(values["codec"]), _losses(values["losses"]),
-                         _training(values["training"]))
+                         _training(values["training"]), _generator(values["generator"]))
 
 
 def load_runtime(path: Path, overrides: list[str]) -> RuntimeConfig:
