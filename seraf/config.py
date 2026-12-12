@@ -91,10 +91,27 @@ def _codec(values: dict) -> CodecConfig:
 
 
 @dataclass(frozen=True)
+class LossConfig:
+    waveform: float
+    spectral: float
+    phase: float
+    kl: float
+    adversarial: float
+    feature: float
+    kl_warmup: int
+    adversarial_start: int
+
+    def contract(self) -> dict[str, Any]:
+        return {**vars(self), "fft_sizes": [256, 512, 1024, 2048, 4096, 8192],
+                "discriminator_fft": [512, 1024, 2048], "spectral_version": 1}
+
+
+@dataclass(frozen=True)
 class ProjectConfig:
     runtime: RuntimeConfig
     dataset: DatasetConfig
     codec: CodecConfig
+    losses: LossConfig
 
     def model_contract(self) -> dict[str, Any]:
         return {"sample_rate": self.dataset.sample_rate, "channels": 2, "codec": self.codec.contract()}
@@ -115,6 +132,7 @@ def _mapping(path: Path, overrides: list[str]) -> dict[str, Any]:
     sections = {
         "runtime": set(RuntimeConfig.__dataclass_fields__) - {"seed"},
         "codec": set(CodecConfig.__dataclass_fields__),
+        "losses": set(LossConfig.__dataclass_fields__),
         "dataset": (set(DatasetConfig.__dataclass_fields__) - {"seed", "window_samples", "hop_samples"})
                    | {"window_seconds", "hop_seconds"},
     }
@@ -155,6 +173,19 @@ def _number(values: dict, key: str, low: float, high: float) -> float:
     if type(value) not in {int, float} or not low <= value <= high or not math.isfinite(value):
         raise ConfigError(f"{key}: expected a finite number in [{low}, {high}]")
     return float(value)
+
+
+def _losses(values: dict) -> LossConfig:
+    weights = [_number(values, key, 0, 1000) for key in
+               ("waveform", "spectral", "phase", "kl", "adversarial", "feature")]
+    schedule = [values[key] for key in ("kl_warmup", "adversarial_start")]
+    if any(type(n) is not int or n < 0 for n in schedule):
+        raise ConfigError("Loss schedule requires nonnegative integer update counts")
+    if sum(weights[:3]) <= 0 or weights[3] <= 0:
+        raise ConfigError("Positive reconstruction and KL weights required")
+    if (weights[4] == 0) != (weights[5] == 0):
+        raise ConfigError("Enable adversarial and feature matching together")
+    return LossConfig(*weights, *schedule)
 
 
 def _seed(values: dict) -> int:
@@ -225,7 +256,7 @@ def load_config(path: Path, overrides: list[str], workspace: Path, *, require_ra
     seed = _seed(values)
     return ProjectConfig(_runtime(values["runtime"], seed),
                          _dataset(values["dataset"], seed, workspace, require_raw),
-                         _codec(values["codec"]))
+                         _codec(values["codec"]), _losses(values["losses"]))
 
 
 def load_runtime(path: Path, overrides: list[str]) -> RuntimeConfig:

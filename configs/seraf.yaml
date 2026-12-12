@@ -20,3 +20,12 @@ codec:
   widths: [48, 96, 192, 384, 576, 768]
   strides: [4, 4, 4, 3, 5]
   latent_channels: 64
+losses:
+  waveform: 1.0
+  spectral: 1.0
+  phase: 0.1
+  kl: 0.00001
+  adversarial: 0.1
+  feature: 0.5
+  kl_warmup: 10000
+  adversarial_start: 20000

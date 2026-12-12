@@ -22,3 +22,7 @@ IMPLEMENTATION · `architecture_approved: true`
 ## TODO-06
 
 Context uses a conservative derived radius (53 latent frames per pass for this geometry), doubled for reconstruction. Origins are aligned to the global 960-sample grid; reads reuse the existing phase-aligned resampler. Only central samples or frames are stitched. Physical track boundaries retain codec padding. CodecWindowDataset exposes true context separately from the original masked center; no source files are modified. Numerical seam equivalence has not been measured.
+
+## TODO-07
+
+Native FP32 waveform, multiscale L/R and M/S spectral, complex spectral and KL losses; three native spectral discriminator branches with hinge and feature matching. Only fully supported FFT windows are used; scales shorter than a valid center are excluded. Initial loss weights and successful-update schedule in YAML are engineering defaults, not tuned values. Adversarial training requires at least 512 valid samples per participating window.
