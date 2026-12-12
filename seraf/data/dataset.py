@@ -9,8 +9,9 @@ from torch.utils.data import Dataset
 from ..audio.io import AudioError, open_wav
 from ..audio.resample import output_frames, read_stereo
 from ..config import DatasetConfig, resolve_inside
-from .manifest import SCHEMA_VERSION, SHA256_PATTERN, Track, hash_file, load_approvals, parse_json, read_manifest
-from .split import validation_policy
+from .manifest import SHA256_PATTERN, Track, hash_file, load_approvals, parse_json, read_manifest
+from .split import available_windows, plan_split, split_generation
+from .validator import validate_inventory
 from .windows import window_at, window_count
 
 
@@ -37,7 +38,7 @@ def _signature(path: Path) -> tuple[int, int, int, int]:
     return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
 
 
-def _published_tracks(config: DatasetConfig, name: str) -> list[Track]:
+def published_tracks(config: DatasetConfig, name: str) -> tuple[str, list[Track]]:
     if name not in {"train", "validation"}:
         raise ValueError("Expected train or validation")
     root = resolve_inside(config.manifest_dir, "split")
@@ -47,12 +48,14 @@ def _published_tracks(config: DatasetConfig, name: str) -> list[Track]:
         raise ValueError("Invalid current split generation")
     folder = resolve_inside(root, generation)
     metadata = parse_json(resolve_inside(folder, "split.json").read_text(encoding="utf-8"))
-    if (not isinstance(metadata, dict) or metadata.get("algorithm") != "sha256-seed-composition-v1"
-            or metadata.get("manifest_schema_version") != SCHEMA_VERSION
-            or metadata.get("validation_policy") != validation_policy(config)
-            or not isinstance(metadata.get("sha256"), dict)
-            or metadata.get("seed") != config.seed or metadata.get("train_ratio") != config.train_ratio):
-        raise ValueError("Invalid or incompatible split metadata")
+    if not isinstance(metadata, dict) or not isinstance(metadata.get("sha256"), dict):
+        raise ValueError("Invalid split metadata")
+    # Replaying decisions for all hashes also covers revoked, previously discarded copies.
+    expected, identity = plan_split(config, validate_inventory(config))
+    if (generation != split_generation(identity)
+            or {key: value for key, value in metadata.items() if key != "sha256"} != identity):
+        raise ValueError("Split is stale or incompatible. Repeat data scan and data split")
+    available_windows(config, expected)
     partitions = {}
     for part in ("train", "validation"):
         filename = f"{part}.jsonl"
@@ -61,6 +64,8 @@ def _published_tracks(config: DatasetConfig, name: str) -> list[Track]:
         if hash_file(manifest) != metadata["sha256"].get(filename):
             raise ValueError(f"Invalid checksum for split manifest: {filename}")
         partitions[part] = read_manifest(manifest)
+        if partitions[part] != expected[part]:
+            raise ValueError(f"Split content does not match current composition groups: {filename}")
         if _signature(manifest) != signature:
             raise ValueError(f"Split manifest changed while being read: {filename}")
     for field in ("composition_id", "content_hash"):
@@ -68,7 +73,7 @@ def _published_tracks(config: DatasetConfig, name: str) -> list[Track]:
             getattr(track, field) for track in partitions["validation"]
         }:
             raise ValueError(f"Split leakage through {field}")
-    return partitions[name]
+    return generation, partitions[name]
 
 
 class AudioWindowDataset(Dataset[AudioWindow]):
@@ -83,7 +88,8 @@ class AudioWindowDataset(Dataset[AudioWindow]):
         self.ends: list[int] = []
         hashes = set()
         approvals = load_approvals(config)
-        for track in _published_tracks(config, split):
+        self.generation, tracks = published_tracks(config, split)
+        for track in tracks:
             if (track.validation_status != "valid" or not track.training_approved
                     or not track.composition_id or track.frames is None or track.sample_rate is None
                     or track.content_hash in hashes):
