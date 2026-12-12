@@ -18,3 +18,7 @@ IMPLEMENTATION · `architecture_approved: true`
 `seraf/codec.py`: энкодер и декодер, независимые физические границы записей в батче, явные длины, FP32 posterior, log-variance ограничена [-30,20] для численной устойчивости (инженерное решение, требует приёмки). Обучение использует выборку, eval — среднее. Служебные отсчёты и кадры имеют маски. Контекст длинных WAV и цикл обучения относятся к следующим задачам. Геометрия вошла в единственный YAML и model contract; несовместимые старые контракты не мигрируются молча.
 
 Сборки, тесты, обучение и запуск кода не выполнялись.
+
+## TODO-06
+
+Context uses a conservative derived radius (53 latent frames per pass for this geometry), doubled for reconstruction. Origins are aligned to the global 960-sample grid; reads reuse the existing phase-aligned resampler. Only central samples or frames are stitched. Physical track boundaries retain codec padding. CodecWindowDataset exposes true context separately from the original masked center; no source files are modified. Numerical seam equivalence has not been measured.

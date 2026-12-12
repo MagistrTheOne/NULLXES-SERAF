@@ -8,7 +8,8 @@ from torch.utils.data import Dataset
 
 from ..audio.io import AudioError, open_wav
 from ..audio.resample import output_frames, read_stereo
-from ..config import DatasetConfig, resolve_inside
+from ..config import CodecConfig, DatasetConfig, resolve_inside
+from ..context import context_interval
 from .manifest import SHA256_PATTERN, Track, hash_file, load_approvals, parse_json, read_manifest
 from .split import available_windows, plan_split, split_generation
 from .validator import validate_inventory
@@ -22,6 +23,13 @@ class AudioWindow(TypedDict):
     composition_id: str
     offset_samples: int
     valid_samples: int
+
+
+class ContextWindow(AudioWindow):
+    context_audio: torch.Tensor
+    context_offset: int
+    center_offset: int
+    total_samples: int
 
 
 class AudioBatch(TypedDict):
@@ -118,6 +126,9 @@ class AudioWindowDataset(Dataset[AudioWindow]):
         return self.ends[-1]
 
     def __getitem__(self, index: int) -> AudioWindow:
+        return self._read_window(index, None)
+
+    def _read_window(self, index: int, codec: CodecConfig | None) -> AudioWindow | ContextWindow:
         if index < 0:
             index += len(self)
         if not 0 <= index < len(self):
@@ -126,6 +137,8 @@ class AudioWindowDataset(Dataset[AudioWindow]):
         first = self.ends[slot - 1] if slot else 0
         track, signature, total = self.tracks[slot]
         window = window_at(total, index - first, self.config, track.track_id, self.epoch)
+        interval = (context_interval(total, window.offset_samples, window.valid_samples,
+                                     codec, reconstruction=True) if codec is not None else None)
         path = resolve_inside(self.config.raw_root, track.relative_path)
         try:
             if _signature(path) != signature:
@@ -135,8 +148,14 @@ class AudioWindowDataset(Dataset[AudioWindow]):
                     track.sample_rate, track.channels, track.frames, track.audio_subtype
                 ):
                     raise AudioError("WAV header differs from split metadata")
-                audio = read_stereo(source, window.offset_samples, window.valid_samples,
-                                    self.config.sample_rate, self.config.channel_policy)
+                if interval is None:
+                    audio = read_stereo(source, window.offset_samples, window.valid_samples,
+                                        self.config.sample_rate, self.config.channel_policy)
+                else:
+                    context_audio = read_stereo(source, interval.start, interval.stop - interval.start,
+                                                self.config.sample_rate, self.config.channel_policy)
+                    center = window.offset_samples - interval.start
+                    audio = np.ascontiguousarray(context_audio[:, center:center + window.valid_samples])
             if _signature(path) != signature:
                 raise AudioError("Source changed during window read")
         except AudioError as exc:
@@ -148,7 +167,7 @@ class AudioWindowDataset(Dataset[AudioWindow]):
         composition = track.composition_id
         if composition is None:
             raise AudioError("Missing composition ID")
-        return {
+        item: AudioWindow = {
             "audio": torch.from_numpy(audio),
             "mask": torch.arange(self.config.window_samples) < window.valid_samples,
             "track_id": track.track_id,
@@ -156,6 +175,24 @@ class AudioWindowDataset(Dataset[AudioWindow]):
             "offset_samples": window.offset_samples,
             "valid_samples": window.valid_samples,
         }
+        if interval is not None:
+            return ContextWindow(**item, context_audio=torch.from_numpy(context_audio),
+                                 context_offset=interval.start, center_offset=center,
+                                 total_samples=total)
+        return item
+
+
+class CodecWindowDataset(AudioWindowDataset):
+    """Same approved split; each useful window includes real neighbouring audio."""
+
+    def __init__(self, config: DatasetConfig, split: Literal["train", "validation"], *,
+                 epoch: int, codec: CodecConfig) -> None:
+        super().__init__(config, split, epoch=epoch)
+        self.codec = codec
+
+    def __getitem__(self, index: int) -> ContextWindow:
+        item = self._read_window(index, self.codec)
+        return item
 
 
 def collate_audio(items: list[AudioWindow]) -> AudioBatch:
