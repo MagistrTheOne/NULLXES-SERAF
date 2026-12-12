@@ -6,6 +6,8 @@ import math
 import torch
 from torch import Tensor
 
+from .audio.io import export_wav
+from .context import decode_track
 from .checkpoint.serialization import checkpoint_descriptor, load_weights
 from .config import ProjectConfig
 from .frozen_codec import FrozenCodec
@@ -53,6 +55,7 @@ class MusicInference:
         if type(guidance) not in (int,float) or not math.isfinite(guidance) or not 0 <= guidance <= 20:
             raise ValueError("Guidance must be finite in [0,20]")
         device = self.runtime.device
+        self.generator.to(device)
         hop = self.config.codec.hop_samples
         frames = (samples + hop - 1) // hop
         weight = (samples - torch.arange(frames, device=device)*hop).clamp(0,hop).float()[None,:]/hop
@@ -74,3 +77,44 @@ class MusicInference:
             if not bool(torch.isfinite(z).all()):
                 raise FloatingPointError(f"Nonfinite latent at integration step {i+1}")
         return z[0].cpu(), samples
+
+
+    @torch.no_grad()
+    def waveform(self, latent: Tensor, samples: int) -> Tensor:
+        """Decode standardized [64,F] latents to CPU float32 stereo [2,T]."""
+        hop = self.config.codec.hop_samples
+        if type(samples) is not int or not 0 < samples <= self.config.generator.max_seconds * 48000:
+            raise ValueError("Invalid sample count")
+        if latent.shape != (64, (samples + hop - 1) // hop) or not latent.is_floating_point():
+            raise ValueError("Latent shape disagrees with duration")
+        z = latent.detach().cpu().float()
+        z = z * self.frozen.latent_std.detach().cpu()[:, None] + self.frozen.latent_mean.detach().cpu()[:, None]
+        if not bool(torch.isfinite(z).all()):
+            raise FloatingPointError("Nonfinite restored latent")
+        # Sequential GPU residency: do not keep the full DiT on the device while decoding.
+        self.generator.to("cpu")
+        self.frozen.codec.to(self.runtime.device)
+        try:
+            with self.runtime.autocast():
+                audio = decode_track(self.frozen.codec, z, samples,
+                                     chunk_frames=self.config.generator.chunk_frames)
+        finally:
+            self.frozen.codec.to("cpu")
+        if audio.shape != (2, samples) or audio.dtype != torch.float32 or not bool(torch.isfinite(audio).all()):
+            raise RuntimeError("Decoder returned invalid stereo waveform")
+        return audio
+
+    def generate(self, description: str, duration: float, seed: int, *,
+                 output: Path, output_root: Path, subtype: str = "FLOAT",
+                 steps: int | None = None, guidance: float | None = None) -> Path:
+        root = output_root.resolve()
+        manifest = self.config.dataset.manifest_dir
+        if root.is_relative_to(manifest) or manifest.is_relative_to(root):
+            raise ValueError("Output root must be disjoint from manifests")
+        if output.exists() or output.is_symlink():
+            raise FileExistsError("Output WAV already exists")
+        latent, samples = self.latents(description, duration, seed, steps=steps, guidance=guidance)
+        audio = self.waveform(latent, samples)
+        export_wav(output, audio.numpy(), self.config.dataset.sample_rate,
+                   raw_root=self.config.dataset.raw_root, output_root=root, subtype=subtype)
+        return output
