@@ -26,3 +26,7 @@ Context uses a conservative derived radius (53 latent frames per pass for this g
 ## TODO-07
 
 Native FP32 waveform, multiscale L/R and M/S spectral, complex spectral and KL losses; three native spectral discriminator branches with hinge and feature matching. Only fully supported FFT windows are used; scales shorter than a valid center are excluded. Initial loss weights and successful-update schedule in YAML are engineering defaults, not tuned values. Adversarial training requires at least 512 valid samples per participating window.
+
+## TODO-08
+
+Stage A uses deterministic epoch permutations, logical batches (including a smaller final batch), native AdamW, successful-step EMA and LR schedule, AMP/GradScaler, and non-reentrant activation recomputation. Codec and discriminator accumulate separately and update once per logical batch. Short centers below 512 samples use reconstruction only. Current microbatch is explicitly restricted to 1 on every GPU; this is a memory-first implementation, not a measured throughput optimum. Checkpoints are immutable new directories at completed logical batch boundaries; resume checks the split and training contract. Defaults (including 100k updates, EMA .999, warmup 1k) are not tuned.

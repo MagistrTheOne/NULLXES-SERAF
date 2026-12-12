@@ -107,11 +107,31 @@ class LossConfig:
 
 
 @dataclass(frozen=True)
+class TrainingConfig:
+    logical_batch: int
+    microbatch: int
+    codec_lr: float
+    discriminator_lr: float
+    ema_decay: float
+    grad_clip: float
+    warmup_updates: int
+    total_updates: int
+    recompute: bool
+
+    def contract(self) -> dict[str, Any]:
+        return {key: value for key, value in vars(self).items()
+                if key not in {"microbatch", "recompute"}} | {
+                    "optimizer": "AdamW", "betas": [0.9, 0.95],
+                    "weight_decay": 0.01, "eps": 1e-8}
+
+
+@dataclass(frozen=True)
 class ProjectConfig:
     runtime: RuntimeConfig
     dataset: DatasetConfig
     codec: CodecConfig
     losses: LossConfig
+    training: TrainingConfig
 
     def model_contract(self) -> dict[str, Any]:
         return {"sample_rate": self.dataset.sample_rate, "channels": 2, "codec": self.codec.contract()}
@@ -133,6 +153,7 @@ def _mapping(path: Path, overrides: list[str]) -> dict[str, Any]:
         "runtime": set(RuntimeConfig.__dataclass_fields__) - {"seed"},
         "codec": set(CodecConfig.__dataclass_fields__),
         "losses": set(LossConfig.__dataclass_fields__),
+        "training": set(TrainingConfig.__dataclass_fields__),
         "dataset": (set(DatasetConfig.__dataclass_fields__) - {"seed", "window_samples", "hop_samples"})
                    | {"window_seconds", "hop_seconds"},
     }
@@ -186,6 +207,22 @@ def _losses(values: dict) -> LossConfig:
     if (weights[4] == 0) != (weights[5] == 0):
         raise ConfigError("Enable adversarial and feature matching together")
     return LossConfig(*weights, *schedule)
+
+
+def _training(values: dict) -> TrainingConfig:
+    for key in ("logical_batch", "microbatch", "warmup_updates", "total_updates"):
+        if type(values[key]) is not int or values[key] <= 0:
+            raise ConfigError(f"training.{key}: expected positive integer")
+    if values["microbatch"] != 1:
+        raise ConfigError("Stage A currently requires microbatch=1")
+    if values["warmup_updates"] >= values["total_updates"]:
+        raise ConfigError("warmup_updates must be less than total_updates")
+    if type(values["recompute"]) is not bool:
+        raise ConfigError("training.recompute must be boolean")
+    for key in ("codec_lr", "discriminator_lr", "grad_clip"):
+        _number(values, key, 1e-12, 100)
+    _number(values, "ema_decay", 0, 0.9999999)
+    return TrainingConfig(**values)
 
 
 def _seed(values: dict) -> int:
@@ -256,7 +293,8 @@ def load_config(path: Path, overrides: list[str], workspace: Path, *, require_ra
     seed = _seed(values)
     return ProjectConfig(_runtime(values["runtime"], seed),
                          _dataset(values["dataset"], seed, workspace, require_raw),
-                         _codec(values["codec"]), _losses(values["losses"]))
+                         _codec(values["codec"]), _losses(values["losses"]),
+                         _training(values["training"]))
 
 
 def load_runtime(path: Path, overrides: list[str]) -> RuntimeConfig:

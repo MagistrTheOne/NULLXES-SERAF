@@ -29,3 +29,13 @@ losses:
   feature: 0.5
   kl_warmup: 10000
   adversarial_start: 20000
+training:
+  logical_batch: 8
+  microbatch: 1
+  codec_lr: 0.0001
+  discriminator_lr: 0.00005
+  ema_decay: 0.999
+  grad_clip: 1.0
+  warmup_updates: 1000
+  total_updates: 100000
+  recompute: true

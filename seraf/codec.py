@@ -4,6 +4,7 @@ from dataclasses import dataclass
 import torch
 from torch import Tensor, nn
 from torch.nn import functional as F
+from torch.utils.checkpoint import checkpoint
 
 from seraf.config import CodecConfig
 
@@ -98,6 +99,7 @@ class StereoVAE(nn.Module):
                 or config.strides != (4, 4, 4, 3, 5) or config.latent_channels != 64):
             raise ValueError("Unsupported stereo_vae_v1 geometry")
         self.config = config
+        self.recompute = False
         widths, strides = config.widths, config.strides
         self.encoder_in = nn.Conv1d(2, widths[0], 7, padding=3)
         self.encoder_blocks = nn.ModuleList(_blocks(c) for c in widths)
@@ -115,12 +117,17 @@ class StereoVAE(nn.Module):
     def hop_samples(self) -> int:
         return self.config.hop_samples
 
+    def _apply_block(self, block: nn.Module, x: Tensor) -> Tensor:
+        if self.training and self.recompute and torch.is_grad_enabled():
+            return checkpoint(block, x, use_reentrant=False)
+        return block(x)
+
     def _encode(self, x: Tensor) -> tuple[Tensor, Tensor]:
         x = self.encoder_in(x)
         for index, block in enumerate(self.encoder_blocks):
-            x = block(x)
+            x = self._apply_block(block, x)
             if index < len(self.down):
-                x = self.down[index](x)
+                x = self._apply_block(self.down[index], x)
         # The posterior projection and distribution arithmetic remain FP32.
         with torch.autocast(x.device.type, enabled=False):
             mean = self.mean(x.float())
@@ -151,9 +158,9 @@ class StereoVAE(nn.Module):
     def _decode(self, z: Tensor) -> Tensor:
         x = self.decoder_in(z)
         for index, block in enumerate(self.decoder_blocks):
-            x = block(x)
+            x = self._apply_block(block, x)
             if index < len(self.up):
-                x = self.up[index](x)
+                x = self._apply_block(self.up[index], x)
         # No tanh, normalization, or clipping: preserve the waveform scale.
         return self.decoder_out(F.silu(x)).float()
 
