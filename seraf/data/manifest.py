@@ -14,8 +14,8 @@ from ..audio.resample import rate_factors
 from ..config import DatasetConfig, resolve_inside
 
 
-SCHEMA_VERSION = 1
-METADATA_FIELDS = ("bpm", "key", "genre", "section", "lyrics", "stems", "midi", "source")
+SCHEMA_VERSION = 2
+METADATA_FIELDS = ("bpm", "key", "genre", "section", "description", "lyrics", "stems", "midi", "source")
 SHA256_PATTERN = re.compile(r"[0-9a-f]{64}")
 
 
