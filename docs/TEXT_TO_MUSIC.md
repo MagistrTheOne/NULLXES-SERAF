@@ -2,7 +2,7 @@
 
 NULLXES GROUP · MUSIC RESEARCH DIVISION · 12 декабря 2026 года
 
-RESEARCH / ARCHITECTURE · `architecture_approved: false` · исследован исходный код `161c483`
+Историческое исследование до утверждения · `architecture_approved: false` (текущий статус — ARCHITECTURE.md) · исследован исходный код `161c483`
 
 **Цель MAGA.** На одной T4 16 ГБ и на одной Blackwell должны быть доступны и обучение, и генерация. Одна архитектура, один конфиг, один переносимый checkpoint. Выход — цельный WAV-микс 48 кГц stereo по описанию, длительности и seed. Обязательной потоковой генерации нет.
 

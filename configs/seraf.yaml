@@ -16,3 +16,7 @@ dataset:
   hop_seconds: 8
   crop: deterministic
   tail: drop
+codec:
+  widths: [48, 96, 192, 384, 576, 768]
+  strides: [4, 4, 4, 3, 5]
+  latent_channels: 64

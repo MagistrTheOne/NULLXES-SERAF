@@ -61,12 +61,43 @@ def resolve_inside(root: Path, relative: str) -> Path:
 
 
 @dataclass(frozen=True)
+class CodecConfig:
+    widths: tuple[int, ...]
+    strides: tuple[int, ...]
+    latent_channels: int
+
+    @property
+    def hop_samples(self) -> int:
+        return math.prod(self.strides)
+
+    def contract(self) -> dict[str, Any]:
+        return {"architecture": "stereo_vae_v1", "widths": list(self.widths),
+                "strides": list(self.strides), "latent_channels": self.latent_channels,
+                "hop_samples": self.hop_samples, "residual_kernel": 7,
+                "residual_dilations": [1, 3, 9], "posterior_logvar_bounds": [-30, 20]}
+
+
+def _codec(values: dict) -> CodecConfig:
+    widths, strides = values["widths"], values["strides"]
+    if (type(widths) is not list or any(type(v) is not int for v in widths)
+            or widths != [48, 96, 192, 384, 576, 768]):
+        raise ConfigError("codec.widths: expected [48, 96, 192, 384, 576, 768]")
+    if (type(strides) is not list or any(type(v) is not int for v in strides)
+            or strides != [4, 4, 4, 3, 5]):
+        raise ConfigError("codec.strides: expected [4, 4, 4, 3, 5]")
+    if type(values["latent_channels"]) is not int or values["latent_channels"] != 64:
+        raise ConfigError("codec.latent_channels: expected 64")
+    return CodecConfig(tuple(widths), tuple(strides), values["latent_channels"])
+
+
+@dataclass(frozen=True)
 class ProjectConfig:
     runtime: RuntimeConfig
     dataset: DatasetConfig
+    codec: CodecConfig
 
     def model_contract(self) -> dict[str, Any]:
-        return {"sample_rate": self.dataset.sample_rate, "channels": 2}
+        return {"sample_rate": self.dataset.sample_rate, "channels": 2, "codec": self.codec.contract()}
 
     def data_contract(self) -> dict[str, Any]:
         # Relocating data or changing GPU must not invalidate training state.
@@ -83,6 +114,7 @@ def _keys(values: Any, keys: set[str], label: str) -> None:
 def _mapping(path: Path, overrides: list[str]) -> dict[str, Any]:
     sections = {
         "runtime": set(RuntimeConfig.__dataclass_fields__) - {"seed"},
+        "codec": set(CodecConfig.__dataclass_fields__),
         "dataset": (set(DatasetConfig.__dataclass_fields__) - {"seed", "window_samples", "hop_samples"})
                    | {"window_seconds", "hop_seconds"},
     }
@@ -192,7 +224,8 @@ def load_config(path: Path, overrides: list[str], workspace: Path, *, require_ra
     values = _mapping(path, overrides)
     seed = _seed(values)
     return ProjectConfig(_runtime(values["runtime"], seed),
-                         _dataset(values["dataset"], seed, workspace, require_raw))
+                         _dataset(values["dataset"], seed, workspace, require_raw),
+                         _codec(values["codec"]))
 
 
 def load_runtime(path: Path, overrides: list[str]) -> RuntimeConfig:

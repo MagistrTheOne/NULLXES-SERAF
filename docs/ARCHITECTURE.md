@@ -1,22 +1,20 @@
 # SERAF · Архитектура
 
-Статус RESEARCH / ARCHITECTURE
+IMPLEMENTATION · `architecture_approved: true`
 
-`architecture_approved: false`
+По указанию MAGA продолжить работу выбран базовый вариант из [исследования](TEXT_TO_MUSIC.md). Архитектурная геометрия определена; качество, пригодность корпуса и память ещё не подтверждены запуском.
 
-SERAF-003 задаёт границы обработки данных. Исходный аудиоматериал утверждает MAGA. Допуск связан с SHA-256 файла, а выборки формируются по подтверждённым композициям до нарезки окон. Общий вход будущего Codec и Renderer — float32 stereo 48 kHz. Авторские WAV-миксы дают сигнал для кодирования и моделирования микса. Для supervised stem или SCORE-пайплайна требуются отдельно подтверждённые цели.
+| Компонент | Геометрия |
+| --- | --- |
+| Stereo VAE | 48 kHz L/R; widths 48/96/192/384/576/768; strides 4/4/4/3/5; continuous 50 Hz × 64 |
+| Text | UTF-8, 6 × 384, 6 heads, SwiGLU 1024, 512 positions |
+| DiT | Flow matching, 16 × 768, 12 heads, SwiGLU 2048; 4 frames/position; local/global attention |
+| Checkpoint | Один переносимый каталог safetensors + JSON |
 
-| Компонент | Статус | Кандидат |
-| --- | --- | --- |
-| Codec | CANDIDATE | Continuous Stereo VAE, варианты C25/C50/C100 для сравнения |
-| Composer | CANDIDATE | Hierarchical Symbolic Composer с autoregressive генерацией |
-| Renderer | CANDIDATE | Joint multitrack Flow Matching DiT Renderer |
+Отдельный AR Composer, SCORE и multitrack Renderer не реализуются в текущей очереди. Только утверждённые WAV и описания, обучение с нуля. Стадия A: кодек; стадия B: зафиксированный кодек, текстовый энкодер и DiT.
 
-### Вопросы для MAGA
+## TODO-05
 
-- Rate и dimension латента, способ стереокодирования, receptive field и критерии качества Codec.
-- Формат SCORE, источники разметки, vocabulary и уровни иерархии Composer.
-- Conditioning и набор подтверждённых целей Renderer, режимы для mix и multitrack.
-- Границы вариантов C25/C50/C100 и профилей NANO/BASE/PRO.
-- Контроль rolling bass через SCORE constraints, conditioning и оценку результата.
-- Критерии architecture freeze, воспроизводимость обучения, состав и лицензирование корпуса.
+`seraf/codec.py`: энкодер и декодер, независимые физические границы записей в батче, явные длины, FP32 posterior, log-variance ограничена [-30,20] для численной устойчивости (инженерное решение, требует приёмки). Обучение использует выборку, eval — среднее. Служебные отсчёты и кадры имеют маски. Контекст длинных WAV и цикл обучения относятся к следующим задачам. Геометрия вошла в единственный YAML и model contract; несовместимые старые контракты не мигрируются молча.
+
+Сборки, тесты, обучение и запуск кода не выполнялись.
