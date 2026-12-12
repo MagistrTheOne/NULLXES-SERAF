@@ -35,6 +35,14 @@ class Runtime:
     def dtype(self) -> torch.dtype:
         return {"fp32": torch.float32, "fp16": torch.float16, "bf16": torch.bfloat16}[self.precision]
 
+    def autocast(self) -> AbstractContextManager:
+        if self.precision == "fp32":
+            return nullcontext()
+        return torch.autocast(self.device.type, dtype=self.dtype)
+
+    def grad_scaler(self) -> torch.amp.GradScaler | None:
+        return torch.amp.GradScaler("cuda") if self.precision == "fp16" else None
+
     def attention_context(self) -> AbstractContextManager:
         return sdpa_kernel(SDPBackend.MATH) if self.sdpa == "math" else nullcontext()
 
@@ -116,6 +124,7 @@ def runtime_info(config: RuntimeConfig) -> dict[str, Any]:
         "cuda_targets": torch.cuda.get_arch_list() if devices else [],
         "cuda_devices": [asdict(device) for device in devices],
         "selected_device": str(runtime.device),
+        "requires_grad_scaler": runtime.precision == "fp16",
         "precision": runtime.precision,
         "sdpa": runtime.sdpa,
         "seed": config.seed,

@@ -5,8 +5,8 @@ from .config import load_dataset, load_runtime, resolve_inside
 from .logging import configure_logging
 
 
-def _options(parser: argparse.ArgumentParser, default: str | None = None) -> None:
-    parser.add_argument("--config", type=Path, default=default, required=default is None)
+def _options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--config", type=Path, default="configs/seraf.yaml")
     parser.add_argument("--set", dest="overrides", action="append", default=[], metavar="KEY=VALUE",
                         help="Override a required YAML field explicitly. Repeat for different keys.")
 
@@ -14,7 +14,7 @@ def _options(parser: argparse.ArgumentParser, default: str | None = None) -> Non
 def main() -> int:
     parser = argparse.ArgumentParser(prog="python -m seraf")
     groups = parser.add_subparsers(dest="command", required=True)
-    _options(groups.add_parser("info", help="Report CPU, CUDA and selected runtime"), "configs/runtime.yaml")
+    _options(groups.add_parser("info", help="Report CPU, CUDA and selected runtime"))
     data = groups.add_parser("data", help="Manage the approved WAV inventory")
     commands = data.add_subparsers(dest="action", required=True)
     for name, help_text in {

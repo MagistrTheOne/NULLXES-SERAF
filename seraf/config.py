@@ -60,20 +60,52 @@ def resolve_inside(root: Path, relative: str) -> Path:
     return path
 
 
-def _mapping(path: Path, overrides: list[str], keys: set[str]) -> dict[str, Any]:
+@dataclass(frozen=True)
+class ProjectConfig:
+    runtime: RuntimeConfig
+    dataset: DatasetConfig
+
+    def model_contract(self) -> dict[str, Any]:
+        return {"sample_rate": self.dataset.sample_rate, "channels": 2}
+
+    def data_contract(self) -> dict[str, Any]:
+        # Relocating data or changing GPU must not invalidate training state.
+        return {key: value for key, value in vars(self.dataset).items() if not isinstance(value, Path)}
+
+
+def _keys(values: Any, keys: set[str], label: str) -> None:
+    if not isinstance(values, dict):
+        raise ConfigError(f"{label}: expected a YAML mapping")
+    if set(values) != keys:
+        raise ConfigError(f"{label}: missing {sorted(keys - set(values))}, unknown {sorted(set(values) - keys)}")
+
+
+def _mapping(path: Path, overrides: list[str]) -> dict[str, Any]:
+    sections = {
+        "runtime": set(RuntimeConfig.__dataclass_fields__) - {"seed"},
+        "dataset": (set(DatasetConfig.__dataclass_fields__) - {"seed", "window_samples", "hop_samples"})
+                   | {"window_seconds", "hop_seconds"},
+    }
     try:
         values = yaml.load(path.read_text(encoding="utf-8-sig"), Loader=UniqueLoader)
-        if not isinstance(values, dict):
-            raise ConfigError("Expected a YAML mapping")
-        if set(values) != keys:
-            raise ConfigError(f"Missing keys {sorted(keys - set(values))}, unknown keys {sorted(set(values) - keys)}")
+        _keys(values, {"seed", *sections}, "config")
+        for section, fields in sections.items():
+            _keys(values[section], fields, section)
         seen = set()
         for override in overrides:
-            key, separator, value = override.partition("=")
-            if not separator or key not in keys or key in seen:
-                raise ConfigError(f"Invalid or repeated override: {override!r}")
-            values[key] = yaml.load(value, Loader=UniqueLoader)
-            seen.add(key)
+            name, separator, value = override.partition("=")
+            if name == "seed":
+                target, key, canonical = values, name, name
+            else:
+                section, _, key = name.rpartition(".")
+                matches = [s for s, fields in sections.items() if key in fields and section in {"", s}]
+                if len(matches) != 1 or name.startswith("."):
+                    raise ConfigError(f"Unknown or ambiguous field: {name!r}")
+                target, canonical = values[matches[0]], f"{matches[0]}.{key}"
+            if not separator or canonical in seen:
+                raise ConfigError(f"Invalid or repeated override: {name!r}")
+            target[key] = yaml.load(value, Loader=UniqueLoader)
+            seen.add(canonical)
         return values
     except (OSError, ValueError, yaml.YAMLError) as exc:
         raise ConfigError(f"{path.name}: {exc}") from exc
@@ -111,24 +143,21 @@ def _samples(values: dict, key: str, rate: int) -> int:
     return int(samples)
 
 
-def load_runtime(path: Path, overrides: list[str]) -> RuntimeConfig:
-    values = _mapping(path, overrides, set(RuntimeConfig.__dataclass_fields__))
+def _runtime(values: dict, seed: int) -> RuntimeConfig:
     device = values["device"]
     if not isinstance(device, str) or not re.fullmatch(r"auto|cpu|cuda(?::[0-9]+)?", device):
         raise ConfigError("device: expected auto, cpu, cuda or cuda:N")
     precision = _choice(values, "precision", "auto", "fp32", "fp16", "bf16")
     if device == "cpu" and precision in {"fp16", "bf16"}:
         raise ConfigError(f"SERAF CPU runtime requires fp32, got {precision}")
-    return RuntimeConfig(device, precision, _seed(values), _choice(values, "sdpa", "auto", "math"))
+    return RuntimeConfig(device, precision, seed, _choice(values, "sdpa", "auto", "math"))
 
 
-def load_dataset(path: Path, overrides: list[str], workspace: Path) -> DatasetConfig:
-    keys = set(DatasetConfig.__dataclass_fields__) - {"window_samples", "hop_samples"}
-    values = _mapping(path, overrides, keys | {"window_seconds", "hop_seconds"})
+def _dataset(values: dict, seed: int, workspace: Path, require_raw: bool) -> DatasetConfig:
     raw = resolve_inside(workspace, values["raw_root"])
     manifests = resolve_inside(workspace, values["manifest_dir"])
     approvals = resolve_inside(workspace, values["approvals"])
-    if not raw.is_dir() or (manifests.exists() and not manifests.is_dir()):
+    if ((require_raw or raw.exists()) and not raw.is_dir()) or (manifests.exists() and not manifests.is_dir()):
         raise ConfigError("raw_root must be an existing directory and manifest_dir must be a directory")
     if raw.is_relative_to(manifests) or manifests.is_relative_to(raw):
         raise ConfigError("raw_root and manifest_dir must be disjoint")
@@ -153,7 +182,22 @@ def load_dataset(path: Path, overrides: list[str], workspace: Path) -> DatasetCo
         _choice(values, "channel_policy", "duplicate_mono", "stereo_only"),
         _number(values, "silence_threshold", 0, 1),
         _choice(values, "clipping_policy", "report", "reject"),
-        ratio, _seed(values), window, hop,
+        ratio, seed, window, hop,
         _choice(values, "crop", "deterministic", "random"),
         _choice(values, "tail", "drop", "pad"),
     )
+
+
+def load_config(path: Path, overrides: list[str], workspace: Path, *, require_raw: bool) -> ProjectConfig:
+    values = _mapping(path, overrides)
+    seed = _seed(values)
+    return ProjectConfig(_runtime(values["runtime"], seed),
+                         _dataset(values["dataset"], seed, workspace, require_raw))
+
+
+def load_runtime(path: Path, overrides: list[str]) -> RuntimeConfig:
+    return load_config(path, overrides, Path.cwd(), require_raw=False).runtime
+
+
+def load_dataset(path: Path, overrides: list[str], workspace: Path) -> DatasetConfig:
+    return load_config(path, overrides, workspace, require_raw=True).dataset
