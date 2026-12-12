@@ -138,19 +138,22 @@ class CodecTrainer:
             with self.runtime.autocast():
                 real, fake, mean, logvar, coverage = self._example(item)
                 objective = reconstruction_loss(real, fake, mean, logvar, coverage).total(losses, updates["codec"])
-                if adversarial and item["valid_samples"] >= 512:
+            use_adv = adversarial and item["valid_samples"] >= 512
+            if use_adv:
+                with self.runtime.autocast():
                     d = discriminator_loss(self.model.discriminator, real, fake)
-                    self._backward(d / d_count)
-                    metrics["discriminator_loss"] += float(d.detach()) / d_count
-                    self.model.discriminator.requires_grad_(False)
-                try:
-                    if adversarial and item["valid_samples"] >= 512:
+                self._backward(d / d_count)
+                metrics["discriminator_loss"] += float(d.detach()) / d_count
+                self.model.discriminator.requires_grad_(False)
+            try:
+                if use_adv:
+                    with self.runtime.autocast():
                         adv, feature = generator_adversarial(self.model.discriminator, real, fake)
-                        objective = objective + losses.adversarial * adv + losses.feature * feature
-                    self._backward(objective / len(items))
-                    metrics["codec_loss"] += float(objective.detach()) / len(items)
-                finally:
-                    self.model.discriminator.requires_grad_(True)
+                    objective = objective + losses.adversarial * adv + losses.feature * feature
+                self._backward(objective / len(items))
+                metrics["codec_loss"] += float(objective.detach()) / len(items)
+            finally:
+                self.model.discriminator.requires_grad_(True)
         if d_count and self._step("discriminator"):
             updates["discriminator"] += 1
         if self._step("codec"):

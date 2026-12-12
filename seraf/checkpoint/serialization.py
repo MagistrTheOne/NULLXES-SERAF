@@ -585,3 +585,44 @@ def load_checkpoint(path: Path, model: torch.nn.Module, optimizer: OptimizerSet,
             raise RuntimeError(f"Checkpoint restore failed ({exc}); rollback also failed") from rollback_error
         raise
     return position
+
+
+def save_frozen_codec(path: Path, model: torch.nn.Module, *, model_config: dict[str, Any],
+                      position: TrainingPosition, provenance: dict[str, Any]) -> None:
+    """Publish frozen codec and statistics in the same v2 checkpoint envelope."""
+    _check_position(position)
+    if any(p.requires_grad or p.grad is not None for p in model.parameters()):
+        raise ValueError("Frozen codec must not have trainable parameters or gradients")
+    if path.exists() or path.is_symlink():
+        raise FileExistsError(f"Checkpoint already exists: {path.name}")
+    _config_json(provenance)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tensors: dict[str, torch.Tensor] = {}
+    modules = {"model": _packed_module(model, tensors)}
+    state = _pack({"optimizers": {}, "schedulers": {}, "scaler": None,
+                   "rng": _rng_state(torch.device("cpu")), "fp16_scaling": False}, tensors)
+    with TemporaryDirectory(dir=path.parent, prefix=".seraf-checkpoint-") as directory:
+        staging = Path(directory)
+        tensor_path = staging / "state.safetensors"
+        save_file(tensors, tensor_path)
+        with tensor_path.open("r+b") as stream:
+            os.fsync(stream.fileno())
+        _write(staging / "state.json", {
+            "format_version": FORMAT_VERSION, "model_config": model_config,
+            "model_sha256": sha256(_config_json(model_config).encode()).hexdigest(),
+            "stage": "codec_frozen", "training_config": provenance,
+            "position": asdict(position), "modules": modules, "state": state,
+        })
+        _write(staging / "complete.json", {
+            "format_version": FORMAT_VERSION,
+            "sha256": {name: _digest(staging / name) for name in ("state.json", "state.safetensors")},
+        })
+        if path.exists() or path.is_symlink():
+            raise FileExistsError(f"Checkpoint already exists: {path.name}")
+        staging.rename(path)
+
+
+def checkpoint_descriptor(path: Path) -> dict[str, Any]:
+    """Validated stage, contract and provenance without materializing weight tensors."""
+    meta = _metadata(path)
+    return {key: meta[key] for key in ("stage", "model_config", "training_config", "position")}

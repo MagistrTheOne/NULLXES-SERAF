@@ -17,3 +17,7 @@
 - Вручную подтверждай группы альтернативных версий, держи опубликованные split поколения и checkpoints неизменяемыми во время чтения. Пустые локальные каталоги не входят в Git.
 
 Сборки, тесты, обучение и запуск кода не выполнялись.
+
+## SERAF-004 · 12 декабря 2026
+
+Текущий статус IMPLEMENTATION, architecture_approved: true (исторический статус SERAF-003 выше не актуален). TODO 05–09 реализованы в исходниках: VAE, bounded context, spectral losses, discriminator, Stage A training/resume, WAV reconstruction and frozen codec. Frozen codec uses weighted population statistics from all approved train tracks, FP32 posterior means, and SHA-256 of named weights; no optimizer in frozen artifact. Stage B not implemented. Manual acceptance remains outstanding.

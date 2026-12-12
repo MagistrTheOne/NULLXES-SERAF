@@ -24,6 +24,28 @@ def main() -> int:
         "stats": "Report statistics from the saved manifest",
     }.items():
         _options(commands.add_parser(name, help=help_text))
+    codec = groups.add_parser("codec", help="Train, reconstruct or freeze Stage A")
+    codec_commands = codec.add_subparsers(dest="action", required=True)
+    train = codec_commands.add_parser("train")
+    _options(train)
+    train.add_argument("--batches", required=True, type=int)
+    train.add_argument("--checkpoint-root", required=True)
+    train.add_argument("--resume")
+    reconstruct = codec_commands.add_parser("reconstruct")
+    _options(reconstruct)
+    reconstruct.add_argument("--checkpoint", required=True)
+    reconstruct.add_argument("--source", required=True)
+    reconstruct.add_argument("--output-root", required=True)
+    reconstruct.add_argument("--output", required=True)
+    reconstruct.add_argument("--chunk-frames", type=int, default=400)
+    reconstruct.add_argument("--subtype", choices=("FLOAT", "PCM_24"), default="FLOAT")
+    freeze = codec_commands.add_parser("freeze")
+    _options(freeze)
+    freeze.add_argument("--checkpoint", required=True)
+    freeze.add_argument("--output", required=True)
+    freeze.add_argument("--chunk-frames", type=int, default=400)
+    generate = groups.add_parser("generate", help="Stage B required; not available with codec-only weights")
+    _options(generate)
     args = parser.parse_args()
     logger = configure_logging()
     try:
@@ -32,6 +54,39 @@ def main() -> int:
             from .runtime import runtime_info
 
             print(json.dumps(runtime_info(load_runtime(args.config, args.overrides)), ensure_ascii=False))
+            return 0
+
+        if args.command == "generate":
+            raise ValueError("Text-to-music requires trained Stage B; Stage A cannot generate music from text")
+        if args.command == "codec":
+            from .config import load_config
+            from .runtime import cuda_devices, select_runtime
+            workspace = Path.cwd()
+            project = load_config(args.config, args.overrides, workspace,
+                                  require_raw=args.action in {"train", "freeze"})
+            runtime = select_runtime(project.runtime, cuda_devices())
+            def local(value: str, *, writable: bool = False) -> Path:
+                path = resolve_inside(workspace, value)
+                if writable and any(path.is_relative_to(root) or root.is_relative_to(path)
+                                    for root in (project.dataset.raw_root, project.dataset.manifest_dir)):
+                    raise ValueError("Output must be disjoint from source and manifest directories")
+                return path
+            if args.action == "train":
+                from .train_codec import CodecTrainer
+                trainer = CodecTrainer(project, runtime)
+                result = trainer.fit(local(args.checkpoint_root, writable=True), batches=args.batches,
+                                     resume=local(args.resume) if args.resume else None)
+                print(result.name)
+            elif args.action == "freeze":
+                from .frozen_codec import freeze_codec
+                print(freeze_codec(project, runtime, local(args.checkpoint),
+                                   local(args.output, writable=True), chunk_frames=args.chunk_frames))
+            else:
+                from .frozen_codec import reconstruct
+                reconstruct(project, runtime, local(args.checkpoint), local(args.source),
+                            local(args.output, writable=True),
+                            output_root=local(args.output_root, writable=True),
+                            chunk_frames=args.chunk_frames, subtype=args.subtype)
             return 0
 
         from .data.manifest import inspect_inventory, json_text, read_manifest, statistics, write_json, write_manifest
@@ -59,7 +114,7 @@ def main() -> int:
             logger.error("No valid approved WAV files with a confirmed composition ID")
             return 2
         return 0
-    except (ImportError, OSError, ValueError, RuntimeError) as exc:
+    except (ImportError, OSError, ValueError, RuntimeError, FloatingPointError) as exc:
         logger.error("%s", exc)
         return 2
 

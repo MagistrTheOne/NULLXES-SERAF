@@ -30,3 +30,7 @@ Native FP32 waveform, multiscale L/R and M/S spectral, complex spectral and KL l
 ## TODO-08
 
 Stage A uses deterministic epoch permutations, logical batches (including a smaller final batch), native AdamW, successful-step EMA and LR schedule, AMP/GradScaler, and non-reentrant activation recomputation. Codec and discriminator accumulate separately and update once per logical batch. Short centers below 512 samples use reconstruction only. Current microbatch is explicitly restricted to 1 on every GPU; this is a memory-first implementation, not a measured throughput optimum. Checkpoints are immutable new directories at completed logical batch boundaries; resume checks the split and training contract. Defaults (including 100k updates, EMA .999, warmup 1k) are not tuned.
+
+## TODO-09
+
+CLI codec train/reconstruct/freeze. Freeze explicitly selects EMA, hashes canonical named FP32 weights, computes weighted population mean/std on the entire current train partition using FP32 encoding, and publishes immutable codec_frozen state in the existing v2 envelope. Original resumable checkpoint is retained; frozen state is not resumable Stage A training state. No text synthesis before Stage B. Quality threshold is manual; no automatic certification.

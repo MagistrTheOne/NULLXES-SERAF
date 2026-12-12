@@ -60,3 +60,16 @@ python -m seraf data split --config configs/seraf.yaml --set dataset.train_ratio
 Передавай одинаковый тип устройства через `device=runtime.device` при сохранении и загрузке состояния одной GPU. Номер CUDA может меняться. Режим без `device` сохраняет прежнее поведение с RNG всех видимых GPU. При смене топологии можно явно выбрать `restore_rng=False`. Переход FP16 → BF16 отключает сохранённый scaler, обратный переход инициализирует новый. Смена режима сопровождается предупреждением. При продолжении FP16 сохраняется масштаб. Откат использует системную RAM. Побитовая идентичность не гарантируется.
 
 [Архитектурные кандидаты](docs/ARCHITECTURE.md) · [Контракты данных и ограничения](docs/DATA_FORMAT.md) · [Статус реализации](docs/DEVELOPMENT_STATUS.md)
+
+## Stage A · собственный Stereo VAE
+
+После подтверждения WAV и публикации split (см. выше):
+
+```powershell
+python -m seraf codec train --batches 100 --checkpoint-root checkpoints --set runtime.device=cuda
+python -m seraf codec train --batches 100 --checkpoint-root checkpoints --resume checkpoints/codec-000000000100 --set runtime.device=cuda
+python -m seraf codec reconstruct --checkpoint checkpoints/codec-000000000200 --source data/raw/track.wav --output-root outputs --output outputs/reconstruction.wav
+python -m seraf codec freeze --checkpoint checkpoints/codec-000000000200 --output checkpoints/codec-frozen
+```
+
+Команды одинаковы в Linux и PowerShell; подставить реальные пути и имя сохранённого состояния. Каталог outputs создать вручную перед экспортом. Checkpoints неизменяемые, freeze создаёт новый каталог того же формата с EMA-кодеком и статистикой, без optimizer. Исходный checkpoint обучения сохраняется для resume. Использовать freeze после ручной оценки качества; число батчей в примере не означает достаточное обучение. Text-to-music отклоняется до Stage B. Зависимости не устанавливаются автоматически.
