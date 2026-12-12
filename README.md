@@ -73,3 +73,42 @@ python -m seraf codec freeze --checkpoint checkpoints/codec-000000000200 --outpu
 ```
 
 Команды одинаковы в Linux и PowerShell; подставить реальные пути и имя сохранённого состояния. Каталог outputs создать вручную перед экспортом. Checkpoints неизменяемые, freeze создаёт новый каталог того же формата с EMA-кодеком и статистикой, без optimizer. Исходный checkpoint обучения сохраняется для resume. Использовать freeze после ручной оценки качества; число батчей в примере не означает достаточное обучение. Text-to-music отклоняется до Stage B. Зависимости не устанавливаются автоматически.
+
+## Stage B · Python API (без нового CLI)
+
+Работать из корня репозитория в существующем Python 3.11+ окружении. После обновления manifest v2 заново создать inventory и split; заполнить утверждённые описания в approvals. Не переносить старые frozen checkpoints на изменённый состав train без повторного freeze. Пример ручного Python-сеанса после обучения и оценки Stage A:
+
+```python
+from pathlib import Path
+from seraf.config import load_config
+from seraf.runtime import cuda_devices, select_runtime
+from seraf.train_generator import GeneratorTrainer
+from seraf.inference import MusicInference
+
+root = Path.cwd()
+config = load_config(root / "configs/seraf.yaml", ["runtime.device=cuda"], root, require_raw=True)
+runtime = select_runtime(config.runtime, cuda_devices())
+trainer = GeneratorTrainer(config, runtime, root / "checkpoints/codec-frozen")
+checkpoint = trainer.fit(root / "checkpoints", cache=root / "latent-cache", batches=100)
+```
+
+Возобновление в новом процессе: создать GeneratorTrainer с тем же YAML и путём к сохранённому generator checkpoint вместо codec-frozen; вызвать fit с новым количеством батчей. При переносе копировать весь каталог checkpoint, включая complete.json, а не только файл весов. Не держать объект обучения на GPU при генерации. В новом Python-сеансе, без исходного датасета:
+
+```python
+from pathlib import Path
+from seraf.config import load_config
+from seraf.runtime import cuda_devices, select_runtime
+from seraf.inference import MusicInference
+
+root = Path.cwd()
+config = load_config(root / "configs/seraf.yaml", ["runtime.device=cuda"], root, require_raw=False)
+runtime = select_runtime(config.runtime, cuda_devices())
+engine = MusicInference(config, runtime, root / "checkpoints/generator-000000000100")
+(root / "outputs").mkdir(exist_ok=True)
+engine.generate("Instrumental acid techno, melodic synths, no vocals", 180, 2026,
+                output=root / "outputs/seraf.wav", output_root=root / "outputs")
+```
+
+Пути, описание, длительность и число батчей — примеры, не метрики качества. 100 батчей не гарантируют пригодность генератора. Text-to-music использует только Stage B EMA, общий frozen codec и статистику из одного v2 checkpoint. Старый CLI info/data/codec сохранён; нового CLI нет. Существующий generate CLI остаётся явным отказом, использовать Python API.
+
+Сборки, тесты, обучение и запуск кода не выполнялись.

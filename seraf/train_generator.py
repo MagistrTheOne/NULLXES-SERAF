@@ -79,6 +79,7 @@ class GeneratorTrainer:
                 "split": generation, "data": self.config.data_contract(),
                 "training": self.config.training.contract(), "lr": self.config.generator.lr,
                 "condition_dropout": self.config.generator.condition_dropout,
+                "chunk_frames": self.config.generator.chunk_frames,
                 "flow": "linear_noise_to_data_v1"}
 
     def _loss(self, item: dict) -> Tensor:
@@ -152,7 +153,8 @@ class GeneratorTrainer:
         generation = data.generation
         if self.provenance.get("data") != self.config.data_contract():
             raise ValueError("Frozen codec data contract differs")
-        # A schema-only rescan is allowed; freeze provenance remains historical.
+        if self.provenance.get("split") != generation:
+            raise ValueError("Frozen statistics require the current train split; repeat codec freeze")
         contract = self.contract(generation)
         if self.resume is not None:
             self.position = load_checkpoint(self.resume,self.model,self.opt,

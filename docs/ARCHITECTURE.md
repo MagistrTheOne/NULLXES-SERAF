@@ -34,3 +34,7 @@ Stage A uses deterministic epoch permutations, logical batches (including a smal
 ## TODO-09
 
 CLI codec train/reconstruct/freeze. Freeze explicitly selects EMA, hashes canonical named FP32 weights, computes weighted population mean/std on the entire current train partition using FP32 encoding, and publishes immutable codec_frozen state in the existing v2 envelope. Original resumable checkpoint is retained; frozen state is not resumable Stage A training state. No text synthesis before Stage B. Quality threshold is manual; no automatic certification.
+
+## Stage B
+
+UTF-8 Transformer 6×384 projects to 768; DiT 16×768 with 4-frame patches, alternating shifted local windows and every fourth global attention block. Rectified flow uses x(t)=(1-t)noise+t*data, target data-noise. CFG dropout .1; Euler 32 steps, guidance 3 defaults. Complete generator checkpoint contains live generator, frozen codec and statistics, generator EMA, optimizer/scheduler/scaler/RNG/position. Inference selects EMA and frozen codec only. No CLI additions; Python API is the delivery interface. Parameter count and memory remain estimates pending actual measurement.

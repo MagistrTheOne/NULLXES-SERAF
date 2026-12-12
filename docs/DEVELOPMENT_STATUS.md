@@ -21,3 +21,7 @@
 ## SERAF-004 · 12 декабря 2026
 
 Текущий статус IMPLEMENTATION, architecture_approved: true (исторический статус SERAF-003 выше не актуален). TODO 05–09 реализованы в исходниках: VAE, bounded context, spectral losses, discriminator, Stage A training/resume, WAV reconstruction and frozen codec. Frozen codec uses weighted population statistics from all approved train tracks, FP32 posterior means, and SHA-256 of named weights; no optimizer in frozen artifact. Stage B not implemented. Manual acceptance remains outstanding.
+
+## Stage B · implementation complete in source
+
+TODO 10–16: full-track v2 dataset/cache, byte text encoder, full-track flow transformer, joint training/resume, EMA inference, contextual WAV export, Python API documentation. No new CLI per MAGA. Existing Stage A CLI remains. Schema v2 requires fresh inventory/split; frozen statistics must be recomputed after any split change. Training and inference have not been executed. No measured memory, sound quality or throughput results.

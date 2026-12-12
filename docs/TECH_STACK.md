@@ -51,3 +51,7 @@
 ## Дополнительная сверка 12 декабря 2026
 
 Нативные API: [SDPA backend](https://docs.pytorch.org/docs/stable/generated/torch.nn.attention.sdpa_kernel.html), [checkpoint use_reentrant=False](https://docs.pytorch.org/docs/2.15/checkpoint.html), [SafeTensors](https://huggingface.co/docs/safetensors/en/index). [ACE-Step 1.5](https://huggingface.co/docs/diffusers/api/pipelines/ace_step) и [его VAE](https://huggingface.co/ACE-Music/ace-step-v1.5-1d-vae-stable-audio-format) — архитектурные референсы, не зависимости и не источник весов. Не вводить обязательный Diffusers, Transformers, FlashAttention или отдельные окружения. Наличие предустановленных библиотек зависит от образа; фактические версии не проверены. Никакой автоматической установки.
+
+## Stage B implementation
+
+Native torch SDPA, non-reentrant activation checkpointing, AdamW, AMP, safetensors; no new dependencies or pretrained artifacts. Text and DiT use FP32 master parameters and EMA; flow integration is FP32, codec decoding uses selected autocast. Full-track memory remains unmeasured; conservative query chunk 256 and microbatch 1. No guaranteed T4 fit or quality claim. Existing stable API references above remain applicable; installed versions are to be checked by MAGA.
