@@ -3,7 +3,6 @@
 /checkpoints/
 /logs/
 /outputs/
-*.wav
 *.safetensors
 *.pt
 *.pth
